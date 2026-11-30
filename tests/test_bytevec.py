@@ -732,3 +732,19 @@ def test_memory_write_slice_overlapping_backward(mem):
 
     # bottom half of x, bottom half of x
     assert eq(mem[32:64].unwrap(), Concat(Extract(127, 0, x), Extract(127, 0, x)))
+
+
+def test_symbolic_chunk_get_byte_unboxes_concrete_bytes():
+    # A 32-byte word combining a 20-byte symbolic upper slice and 12 concrete low bytes
+    # (as emitted by solar's read-modify-write patching of address immutables).
+    sym = BitVec("owner", 160)
+    tail = b"\x50\x60\x1a\x56\x00\x5b\x60\x25\x56\x00\x00\x00"
+    word = Concat(sym, BitVecVal(int.from_bytes(tail, "big"), 96))
+    mem = ByteVec(word)
+
+    assert eq(mem[0], Extract(159, 152, sym))
+    assert eq(mem[19], Extract(7, 0, sym))
+    for i, expected in enumerate(tail):
+        byte_val = mem[20 + i]
+        assert type(byte_val) is int
+        assert byte_val == expected
