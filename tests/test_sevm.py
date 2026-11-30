@@ -504,3 +504,141 @@ def test_valid_jump(sevm, solver, storage):
     assert len(execs) == 1  # Only one valid path should execute
     assert execs[0].pc == 4  # PC should move to the stop
     assert execs[0].current_opcode() == EVM.STOP  # Should terminate cleanly
+
+
+def test_solar_symbolic_immutable_jumpdests(sevm, solver, storage):
+    # Solar patches a PUSH20 address immutable via a 32-byte read-modify-write:
+    #   (value << 96) | (mload(off) & ((~0) >> 160))
+    # leaving the 12 code bytes following the PUSH20 operand inside a SymbolicChunk.
+    # Runtime bytecode (39 bytes):
+    #   0:     PUSH20 <20-byte immutable placeholder>
+    #   21:    POP
+    #   22:    PUSH1 26; JUMP; STOP
+    #   26:    JUMPDEST (inside the 12 trailing bytes of the RMW word)
+    #   27:    PUSH1 37; JUMP; 7*STOP
+    #   37:    JUMPDEST (after the 32-byte RMW word)
+    #   38:    STOP
+    runtime = (
+        b"\x73"
+        + b"\x00" * 20
+        + b"\x50\x60\x1a\x56\x00\x5b\x60\x25\x56"
+        + b"\x00" * 7
+        + b"\x5b\x00"
+    )
+    init_prefix = bytes(
+        [
+            0x60,
+            len(runtime),
+            0x60,
+            31,
+            0x60,
+            0x00,
+            0x39,  # CODECOPY(0, 31, 39)
+            0x60,
+            0x00,
+            0x35,
+            0x60,
+            0x60,
+            0x1B,  # CALLDATALOAD(0) << 96
+            0x60,
+            0x01,
+            0x51,
+            0x5F,
+            0x19,
+            0x60,
+            0xA0,
+            0x1C,
+            0x16,  # MLOAD(1) & ((~0) >> 160)
+            0x17,
+            0x60,
+            0x01,
+            0x52,  # OR; MSTORE(1)
+            0x60,
+            len(runtime),
+            0x60,
+            0x00,
+            0xF3,  # RETURN(0, 39)
+        ]
+    )
+    assert len(init_prefix) == 31
+    initcode = init_prefix + runtime
+
+    owner = BitVec("owner", 160)
+    calldata = ByteVec(Concat(BitVecVal(0, 96), owner))
+    patch_msg = Message(
+        target=this,
+        caller=caller,
+        origin=origin,
+        value=callvalue,
+        data=calldata,
+        call_scheme=EVM.CALL,
+    )
+    init_contract = Contract(initcode)
+    patch_ex = sevm.mk_exec(
+        code={this: init_contract},
+        storage={this: storage},
+        transient_storage={this: storage},
+        balance=balance,
+        block=mk_block(),
+        context=CallContext(patch_msg),
+        pgm=init_contract,
+        path=Path(solver),
+    )
+    patch_execs = list(sevm.run(patch_ex))
+    assert len(patch_execs) == 1
+    assert patch_execs[0].context.output.error is None
+
+    deployed_bytes = patch_execs[0].context.output.data
+    deployed = Contract(deployed_bytes)
+    assert deployed.valid_jumpdests() == {26, 37}
+
+    exec_rt = mk_ex(deployed_bytes, sevm, solver, storage, caller, this)
+    rt_execs = list(sevm.run(exec_rt))
+    assert len(rt_execs) == 1
+    assert rt_execs[0].context.output.error is None
+    assert rt_execs[0].pc == 38
+    assert rt_execs[0].current_opcode() == EVM.STOP
+
+    # Jumping into the symbolic PUSH20 operand must still fail with InvalidJumpDestError
+    bad_runtime = b"\x60\x05\x56\x73" + b"\x00" * 20 + b"\x5b\x00"
+    bad_mem = ByteVec(bad_runtime)
+    mask96 = BV(0).bitwise_not().lshr(BV(0xA0))
+    orig_word = BV(bad_mem.get_word(4))
+    bad_mem.set_word(
+        4,
+        BV(Concat(BitVecVal(0, 96), owner))
+        .lshl(BV(0x60))
+        .bitwise_or(orig_word.bitwise_and(mask96)),
+    )
+    bad_bytes = bad_mem.slice(0, len(bad_runtime))
+    bad_deployed = Contract(bad_bytes)
+    assert bad_deployed.valid_jumpdests() == {24}
+    bad_execs = list(sevm.run(mk_ex(bad_bytes, sevm, solver, storage, caller, this)))
+    assert len(bad_execs) == 1
+    assert isinstance(bad_execs[0].context.output.error, InvalidJumpDestError)
+
+
+def test_solar_overlapping_symbolic_immutables_jumpdests():
+    # Two adjacent PUSH20 immutables patched in reverse order so the second RMW
+    # overlaps the first symbolic immutable and concrete opcodes between them.
+    runtime = (
+        b"\x73"
+        + b"\x00" * 20  # 0: PUSH20 imm1
+        + b"\x50"  # 21: POP
+        + b"\x73"
+        + b"\x00" * 20  # 22: PUSH20 imm2
+        + b"\x50\x5b\x00"  # 43: POP; 44: JUMPDEST; 45: STOP
+    )
+    mem = ByteVec(runtime)
+    mask96 = BV(0).bitwise_not().lshr(BV(0xA0))
+
+    imm2 = BV(Concat(BitVecVal(0, 96), BitVec("imm2", 160)))
+    w2 = BV(mem.get_word(23))
+    mem.set_word(23, imm2.lshl(BV(0x60)).bitwise_or(w2.bitwise_and(mask96)))
+
+    imm1 = BV(Concat(BitVecVal(0, 96), BitVec("imm1", 160)))
+    w1 = BV(mem.get_word(1))
+    mem.set_word(1, imm1.lshl(BV(0x60)).bitwise_or(w1.bitwise_and(mask96)))
+
+    deployed = Contract(mem.slice(0, len(runtime)))
+    assert deployed.valid_jumpdests() == {44}

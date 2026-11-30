@@ -271,7 +271,7 @@ class SymbolicChunk(Chunk):
 
         super().__init__(data, start, length)
 
-    def get_byte(self, offset) -> BitVecRef:
+    def get_byte(self, offset) -> Byte:
         """
         Return a single byte at the given offset.
 
@@ -283,7 +283,7 @@ class SymbolicChunk(Chunk):
         if not (0 <= offset < self.length):
             raise IndexError(offset)
 
-        return extract_bytes(self.data, self.start + offset, 1)
+        return unbox_int(extract_bytes(self.data, self.start + offset, 1))
 
     def slice(self, start, stop) -> "SymbolicChunk":
         """
