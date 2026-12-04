@@ -6,7 +6,7 @@ The opcodes of the fork (SLOTNUM, DUPN, SWAPN, EXCHANGE) are in test_evm_version
 """
 
 import pytest
-from z3 import BitVecSort, BitVecVal, K, Store, simplify, unsat
+from z3 import BitVecSort, BitVecVal, K, Solver, Store, simplify, unsat
 
 from dolmos.__main__ import mk_block
 from dolmos.bytevec import ByteVec
@@ -218,5 +218,9 @@ def test_selfdestruct_burn(evm_version, remaining, fun_info, solver):
     assert int_of(new_addr) != 0
 
     # the account is deleted either way; its balance is only burnt before Amsterdam
-    assert out.check(out.balance_of(new_addr) != remaining) == unsat
+    # not checked with the solver of the path, which has a 1ms timeout
+    solver = Solver()
+    solver.add(*out.path.conditions)
+    solver.add(out.balance_of(new_addr) != remaining)
+    assert solver.check() == unsat
     assert balance_of(out, addr(THIS)) == INITIAL_BALANCE - 7

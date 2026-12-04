@@ -1,6 +1,6 @@
 import pytest
 from test_sevm import caller, mk_ex, this
-from z3 import sat, unsat
+from z3 import Solver, sat, unsat
 
 from dolmos.__main__ import with_evm_version
 from dolmos.config import ConfigSource, default_config
@@ -308,10 +308,18 @@ def test_amsterdam_opcodes_invalid_before(hexcode, fun_info, solver):
     assert isinstance(out.context.output.error, InvalidOpcode)
 
 
+def check_on_path(out, cond):
+    solver = Solver()
+    solver.add(*out.path.conditions)
+    solver.add(cond)
+    return solver.check()
+
+
 def test_slotnum(fun_info, solver):
     out = run_code("4b00", "amsterdam", fun_info, solver)
     assert out.context.output.error is None
     [slot] = out.st.stack
-    # any uint64
-    assert out.check(slot.as_z3() == 123456) == sat
-    assert out.check(slot.as_z3() == 2**64) == unsat
+    # any uint64 (not checked with the solver of the path, which has a 1ms timeout)
+    slot = slot.as_z3()
+    assert check_on_path(out, slot == 123456) == sat
+    assert check_on_path(out, slot == 2**64) == unsat
