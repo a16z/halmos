@@ -62,7 +62,9 @@ from dolmos.contract import (
     OP_DIV,
     OP_DUP1,
     OP_DUP16,
+    OP_DUPN,
     OP_EQ,
+    OP_EXCHANGE,
     OP_EXP,
     OP_EXTCODECOPY,
     OP_EXTCODEHASH,
@@ -111,6 +113,7 @@ from dolmos.contract import (
     OP_SHR,
     OP_SIGNEXTEND,
     OP_SLOAD,
+    OP_SLOTNUM,
     OP_SLT,
     OP_SMOD,
     OP_SSTORE,
@@ -119,6 +122,7 @@ from dolmos.contract import (
     OP_SUB,
     OP_SWAP1,
     OP_SWAP16,
+    OP_SWAPN,
     OP_TIMESTAMP,
     OP_TLOAD,
     OP_TSTORE,
@@ -127,11 +131,13 @@ from dolmos.contract import (
     Contract,
     CoverageReporter,
     Instruction,
+    decode_pair,
+    decode_single,
     mnemonic,
 )
 from dolmos.evm_version import (
+    DEFAULT_EVM_VERSION,
     EVM_VERSIONS,
-    LATEST_EVM_VERSION,
     is_at_least,
     normalize_evm_version,
     unavailable_opcodes,
@@ -253,6 +259,13 @@ EMPTY_BYTES = ByteVec()
 EMPTY_KECCAK = 0xC5D2460186F7233C927E7DB2DCC703C0E500B653CA82273B7BFAD8045D85A470
 Z3_ZERO, Z3_ONE = con(0), con(1)
 MAX_CALL_DEPTH = 1024
+
+# ETH transfer logs (EIP-7708, Amsterdam): emitter and topic0 of the log, which is
+# keccak256("Transfer(address,address,uint256)"), as for an ERC-20 transfer
+SYSTEM_ADDRESS = con_addr(0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFE)
+TRANSFER_LOG_TOPIC = BV(
+    0xDDF252AD1BE2C89B69C2B068FC378DAA952BA7F163C4A11628F55A4DF523B3EF, size=256
+)
 
 # Precompile addresses
 ECRECOVER_PRECOMPILE = BV(1, size=160)
@@ -789,6 +802,14 @@ class State:
         except IndexError as e:
             raise StackUnderflowError() from e
 
+    def exchange(self, n: int, m: int) -> None:
+        """swaps the (n+1)th and the (m+1)th items from the top (EIP-8024)"""
+        try:
+            stack = self.stack
+            stack[-(n + 1)], stack[-(m + 1)] = stack[-(m + 1)], stack[-(n + 1)]
+        except IndexError as e:
+            raise StackUnderflowError() from e
+
     def mloc(self, subst: dict = None, check_size: bool = True) -> int:
         loc: int = int_of(self.popi(), "symbolic memory offset", subst)
         if check_size and loc > MAX_MEMORY_SIZE:
@@ -855,6 +876,7 @@ class Block:
     timestamp: BitVecRef
     blobbasefee: BitVecRef  # EIP-4844 / Cancun — opcode 0x4A
     blobhashes: list  # EIP-4844 / Cancun — opcode 0x49, list of BitVecRef (256-bit)
+    slotnum: BitVecRef  # EIP-7843 / Amsterdam — opcode 0x4B, a uint64
 
     def __init__(self, **kwargs) -> None:
         self.basefee = kwargs["basefee"]
@@ -866,6 +888,14 @@ class Block:
         self.timestamp = kwargs["timestamp"]
         self.blobbasefee = kwargs.get("blobbasefee", ZERO)  # 0 par défaut
         self.blobhashes = kwargs.get("blobhashes", [])  # pas de blobs par défaut
+
+        # the slot number comes from the consensus layer, and cannot be derived from
+        # the other fields of the block. No cheatcode sets it, so it is left symbolic
+        # (any uint64) rather than fixed to an arbitrary value.
+        slotnum = kwargs.get("slotnum")
+        if slotnum is None:
+            slotnum = ZeroExt(192, BitVec("block_slotnum", 64))
+        self.slotnum = slotnum
 
         assert_address(self.coinbase)
 
@@ -2459,7 +2489,7 @@ class Worklist:
 
 def resolve_evm_version(name: str) -> str:
     if not name:
-        return LATEST_EVM_VERSION
+        return DEFAULT_EVM_VERSION
 
     version = normalize_evm_version(name)
     if version is None:
@@ -2495,6 +2525,12 @@ class SEVM:
         self.evm_version = resolve_evm_version(self.options.evm_version)
         self.unavailable_opcodes = unavailable_opcodes(self.evm_version)
         self.eip6780 = is_at_least(self.evm_version, "cancun")
+
+        # Amsterdam (Glamsterdam): ETH transfers emit a log (EIP-7708), and
+        # SELFDESTRUCT no longer burns the balance (EIP-8246)
+        amsterdam = is_at_least(self.evm_version, "amsterdam")
+        self.eip7708 = amsterdam
+        self.eip8246 = amsterdam
 
     def div_xy_y(self, w1: Word, w2: Word) -> Word:
         # return the number of bits required to represent the given value. default = 256
@@ -2832,6 +2868,44 @@ class SEVM:
             fail_ex.advance()
             stack.push(fail_ex)
 
+    def transfer_log(
+        self, sender: Address, to: Address, value: Word
+    ) -> EventLog | None:
+        """
+        Returns the log emitted by a transfer of `value` from `sender` to `to`
+        (EIP-7708, from Amsterdam): a LOG3 of the system address, identical to an ERC-20
+        Transfer event. A zero value or a transfer to the same account emits no log.
+
+        The caller decides where the log goes: it belongs to the frame that receives the
+        value, so that it is dropped with the transfer when that frame reverts.
+
+        Approximation: the log is recorded as soon as the value is not syntactically zero
+        and the two accounts are not syntactically the same. For a symbolic value that
+        can be zero, or symbolic addresses that can be equal, the log is therefore also
+        present on the executions where a node would not emit it.
+        """
+        if not self.eip7708:
+            return None
+
+        if not isinstance(value, BV):
+            value = BV(value, size=256)
+        if value.is_concrete and value.value == 0:
+            return None
+
+        sender, to = uint160(sender), uint160(to)
+        if eq(simplify(sender.as_z3()), simplify(to.as_z3())):
+            return None
+
+        if not value.is_concrete:
+            warn(
+                "EIP-7708: transfer log recorded for a symbolic value: "
+                "it is also present on the paths where the value is zero",
+                allow_duplicate=False,
+            )
+
+        topics = [TRANSFER_LOG_TOPIC, uint256(sender), uint256(to)]
+        return EventLog(SYSTEM_ADDRESS, topics, ByteVec(value))
+
     def transfer_value(
         self,
         ex: Exec,
@@ -2931,6 +3005,10 @@ class SEVM:
             # transfer msg.value
             send_callvalue()
 
+            sub_context = CallContext(message=message, depth=ex.context.depth + 1)
+            if op == OP_CALL and (log := self.transfer_log(pranked_caller, to, fund)):
+                sub_context.trace.append(log)
+
             def callback(new_ex: Exec, stack):
                 # continue execution in the context of the parent
                 # pessimistic copy because the subcall results may diverge
@@ -2995,7 +3073,7 @@ class SEVM:
                 #
                 block=ex.block,
                 #
-                context=CallContext(message=message, depth=ex.context.depth + 1),
+                context=sub_context,
                 call_sequence=ex.call_sequence,
                 callback=callback,
                 #
@@ -3140,6 +3218,10 @@ class SEVM:
                 exit_code = ONE
                 ret = ByteVec()
 
+            # ETH transfer log of the call (EIP-7708). Not recorded when the success of
+            # the call is symbolic, which only happens for a precompile.
+            transfer_log = None
+
             # push exit code
             if exit_code.is_concrete:
                 ex.st.push(exit_code)
@@ -3147,6 +3229,8 @@ class SEVM:
                 # transfer msg.value
                 if exit_code.value != 0:
                     send_callvalue()
+                    if op == OP_CALL:
+                        transfer_log = self.transfer_log(pranked_caller, to, fund)
             else:
                 exit_code_var = BitVec(
                     f"call_exit_code_{uid()}_{ex.new_call_id():>02}", BitVecSort256
@@ -3186,6 +3270,7 @@ class SEVM:
                         message=message,
                         output=CallOutput(data=ret_),
                         depth=new_ex.context.depth + 1,
+                        trace=[transfer_log] if transfer_log is not None else [],
                     )
                 )
 
@@ -3327,6 +3412,10 @@ class SEVM:
         # transfer value
         self.transfer_value(ex, pranked_caller, new_addr, value)
 
+        sub_context = CallContext(message=message, depth=ex.context.depth + 1)
+        if log := self.transfer_log(pranked_caller, new_addr, value):
+            sub_context.trace.append(log)
+
         def callback(new_ex: Exec, stack):
             subcall = new_ex.context
 
@@ -3396,7 +3485,7 @@ class SEVM:
             #
             block=ex.block,
             #
-            context=CallContext(message=message, depth=ex.context.depth + 1),
+            context=sub_context,
             call_sequence=ex.call_sequence,
             callback=callback,
             #
@@ -3878,6 +3967,11 @@ class SEVM:
           created in the same transaction. In that case, a balance sent to itself
           is burnt. Otherwise, code, storage and nonce are left untouched.
         - the current frame halts successfully with empty return data.
+
+        From Amsterdam, the balance is never burnt (EIP-8246): the balance of an account
+        that self-destructs to itself is unchanged, and the deletion clears the code,
+        the storage and the nonce but keeps the balance, including the ETH received
+        after the SELFDESTRUCT. The transfer to the beneficiary emits a log (EIP-7708).
         """
         beneficiary = uint160(ex.st.pop())
 
@@ -3887,6 +3981,9 @@ class SEVM:
         this = ex.this()
         balance = BV(ex.balance_of(this))
         self.transfer_value(ex, this, beneficiary.as_z3(), balance)
+
+        if log := self.transfer_log(this, beneficiary, balance):
+            ex.emit_log(log)
 
         if not self.eip6780 or this in ex.created_in_tx:
             ex.context.output.accounts_to_delete.add(this)
@@ -3900,7 +3997,9 @@ class SEVM:
                 del ex.code[addr]
             ex.storage[addr] = self.mk_storagedata()
             ex.transient_storage[addr] = self.mk_storagedata()
-            ex.balance_update(addr, ZERO)
+            if not self.eip8246:
+                # the remaining balance is burnt (it is kept from Amsterdam, EIP-8246)
+                ex.balance_update(addr, ZERO)
             ex.set_nonce(addr, 0)
             ex.created_in_tx.discard(addr)
 
@@ -4491,6 +4590,33 @@ class SEVM:
 
                 elif opcode == OP_BASEFEE:
                     state.push_any(ex.block.basefee)
+
+                elif opcode == OP_SLOTNUM:
+                    # EIP-7843 / Amsterdam (0x4B): slot number of the current block
+                    state.push_any(ex.block.slotnum)
+
+                elif OP_DUPN <= opcode <= OP_EXCHANGE:
+                    # EIP-8024 / Amsterdam (0xE6..0xE8): the operands are encoded in
+                    # the byte that follows the opcode, and an invalid encoding halts
+                    immediate = ex.pgm.immediate(insn.pc)
+                    if opcode == OP_EXCHANGE:
+                        operands = decode_pair(immediate)
+                    else:
+                        operands = decode_single(immediate)
+                    if operands is None:
+                        raise InvalidOpcode(opcode)
+
+                    if opcode == OP_DUPN:
+                        state.dup(operands)
+                    elif opcode == OP_SWAPN:
+                        state.swap(operands)
+                    else:
+                        state.exchange(*operands)
+
+                    # skip the immediate byte
+                    ex.advance(pc=insn.pc + 2)
+                    next_ex = ex
+                    continue
 
                 elif opcode == OP_BLOBBASEFEE:
                     # EIP-4844 / Cancun (0x4A): blob base fee du bloc courant.

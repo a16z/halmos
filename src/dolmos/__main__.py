@@ -61,8 +61,8 @@ from dolmos.constants import (
 from dolmos.contract import CoverageReporter
 from dolmos.env import init_env
 from dolmos.evm_version import (
+    DEFAULT_EVM_VERSION,
     EVM_VERSIONS,
-    LATEST_EVM_VERSION,
     evm_version_from_metadata,
     normalize_evm_version,
 )
@@ -227,7 +227,7 @@ def with_devdoc(args: DolmosConfig, fn_sig: str, contract_json: dict) -> DolmosC
 def with_evm_version(args: DolmosConfig, contract_json: dict) -> DolmosConfig:
     """
     Resolves the EVM version (a16z/halmos#128): the --evm-version option if given,
-    otherwise the evmVersion the contract was compiled for, otherwise the latest fork.
+    otherwise the evmVersion the contract was compiled for, otherwise the default fork.
     """
     if args.evm_version:
         if normalize_evm_version(args.evm_version) is None:
@@ -246,7 +246,7 @@ def with_evm_version(args: DolmosConfig, contract_json: dict) -> DolmosConfig:
     if version is None:
         warn(
             f"unsupported evmVersion {compiled_for} in the build output, "
-            f"using {LATEST_EVM_VERSION} (see --evm-version)"
+            f"using {DEFAULT_EVM_VERSION} (see --evm-version)"
         )
         return args
 

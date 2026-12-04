@@ -16,6 +16,8 @@ Start with the [getting started guide](https://github.com/Dowsers/dolmos/blob/ma
 [examples](https://github.com/Dowsers/dolmos/blob/main/examples/README.md).
 Loops that reach the unrolling bound can be exported for termination analysis with
 PaSTTeL (experimental): see [docs/loop-termination.md](https://github.com/Dowsers/dolmos/blob/main/docs/loop-termination.md).
+The Amsterdam fork of the Glamsterdam upgrade is available with `--evm-version amsterdam`:
+see [docs/glamsterdam.md](https://github.com/Dowsers/dolmos/blob/main/docs/glamsterdam.md) for what it covers, and what it does not (gas).
 
 ## Features
 

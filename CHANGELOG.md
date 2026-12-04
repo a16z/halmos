@@ -7,6 +7,23 @@ All notable changes to dolmos are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- `--evm-version amsterdam` (alias `glamsterdam`): the execution layer of the
+  Glamsterdam upgrade, as listed in EIP-7773 in December 2026. It is not the default:
+  without a version, dolmos still executes against `osaka`. See
+  [docs/glamsterdam.md](docs/glamsterdam.md)
+  - `SLOTNUM` (EIP-7843): the slot number is a symbolic `uint64`
+  - `DUPN`, `SWAPN` and `EXCHANGE` (EIP-8024), with their immediate byte
+  - ETH transfer logs (EIP-7708) for `CALL`, `CREATE`, `CREATE2` and `SELFDESTRUCT`
+  - `SELFDESTRUCT` no longer burns the balance of a deleted account (EIP-8246)
+
+### Changed
+
+- before Amsterdam, the opcodes `0x4b`, `0xe6`, `0xe7` and `0xe8` halt the frame with
+  an invalid-opcode error, as on a node, instead of stopping the path with
+  `Unsupported opcode`
+
 ## [0.4.0] - 2026-11-26
 
 ### Added

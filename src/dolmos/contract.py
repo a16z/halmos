@@ -86,6 +86,7 @@ OP_SELFBALANCE = 0x47
 OP_BASEFEE = 0x48
 OP_BLOBHASH = 0x49
 OP_BLOBBASEFEE = 0x4A
+OP_SLOTNUM = 0x4B
 OP_POP = 0x50
 OP_MLOAD = 0x51
 OP_MSTORE = 0x52
@@ -173,6 +174,9 @@ OP_LOG3 = 0xA3
 OP_LOG4 = 0xA4
 OP_CREATE = 0xF0
 OP_CALL = 0xF1
+OP_DUPN = 0xE6
+OP_SWAPN = 0xE7
+OP_EXCHANGE = 0xE8
 OP_CALLCODE = 0xF2
 OP_RETURN = 0xF3
 OP_DELEGATECALL = 0xF4
@@ -205,8 +209,45 @@ ERC1167_PREFIX = ByteVec(bytes.fromhex("363d3d373d3d3d363d73"))
 ERC1167_SUFFIX = ByteVec(bytes.fromhex("5af43d82803e903d91602b57fd5bf3"))
 
 
+# opcodes followed by one immediate byte (EIP-8024, Amsterdam)
+IMMEDIATE_OPCODES = (
+    OP_DUPN,
+    OP_SWAPN,
+    OP_EXCHANGE,
+)
+
+
 def insn_len(opcode: int) -> int:
+    # note: the immediate byte of DUPN, SWAPN and EXCHANGE (EIP-8024) is deliberately
+    # not counted here. The jumpdest analysis is unchanged by EIP-8024 (the valid
+    # immediates exclude JUMPDEST and PUSH1..PUSH32, so that skipping the byte or not
+    # gives the same set of jump destinations), and these opcodes are invalid before
+    # Amsterdam. The interpreter skips the immediate when it executes them.
     return 1 + (opcode - OP_PUSH0) * (OP_PUSH1 <= opcode <= OP_PUSH32)
+
+
+def decode_single(x: int) -> int | None:
+    """
+    Decodes the immediate of DUPN and SWAPN (EIP-8024) into a stack depth in 17..235.
+    Returns None for the invalid immediates, 0x5b..0x7f (JUMPDEST, PUSH0..PUSH32).
+    """
+    if 0x5B <= x <= 0x7F:
+        return None
+    return (x + 145) % 256
+
+
+def decode_pair(x: int) -> tuple[int, int] | None:
+    """
+    Decodes the immediate of EXCHANGE (EIP-8024) into (n, m), with 1 <= n <= 14 and
+    n < m <= 30 - n. Returns None for the invalid immediates, 0x52..0x7f.
+    """
+    if 0x52 <= x <= 0x7F:
+        return None
+    k = x ^ 0x8F
+    q, r = divmod(k, 16)
+    if q < r:
+        return q + 1, r + 1
+    return r + 1, 29 - q
 
 
 def mnemonic(opcode) -> str:
@@ -411,6 +452,11 @@ class Contract:
 
             pc = insn.next_pc
 
+            # the immediate byte of DUPN, SWAPN and EXCHANGE is part of the instruction
+            # for the compiler (EIP-8024), and has no source mapping item of its own
+            if insn.opcode in IMMEDIATE_OPCODES and self.has_valid_immediate(insn):
+                pc += 1
+
     def from_hexcode(hexcode: str):
         """Create a contract from a hexcode string, e.g. "aabbccdd" """
         if not isinstance(hexcode, str):
@@ -461,6 +507,23 @@ class Contract:
 
     def next_pc(self, pc) -> int:
         return self.decode_instruction(pc).next_pc
+
+    def immediate(self, pc: int) -> int:
+        """
+        Returns the immediate byte of the DUPN, SWAPN or EXCHANGE instruction at pc.
+        A byte beyond the end of the code reads as zero (EIP-8024).
+        """
+        if pc + 1 >= len(self):
+            return 0
+        return int_of(self[pc + 1], f"symbolic immediate at pc={pc + 1}")
+
+    def has_valid_immediate(self, insn: Instruction) -> bool:
+        try:
+            x = self.immediate(insn.pc)
+        except NotConcreteError:
+            return False
+        decode = decode_pair if insn.opcode == OP_EXCHANGE else decode_single
+        return decode(x) is not None
 
     def slice(self, start, size) -> ByteVec:
         # large start is allowed, but we must check the size

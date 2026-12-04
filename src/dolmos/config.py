@@ -399,9 +399,9 @@ class Config:
     )
 
     evm_version: str = arg(
-        help="EVM version (hard fork) to execute against, e.g. shanghai, cancun, prague, osaka; "
-        "determines the available opcodes and the semantics of SELFDESTRUCT. "
-        "Defaults to the evmVersion the test contract was compiled for, or the latest supported fork",
+        help="EVM version (hard fork) to execute against, e.g. shanghai, cancun, prague, osaka, amsterdam; "
+        "determines the available opcodes, the semantics of SELFDESTRUCT and the ETH transfer logs. "
+        "Defaults to the evmVersion the test contract was compiled for, or osaka",
         global_default="",
         metavar="VERSION",
     )

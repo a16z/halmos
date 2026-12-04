@@ -5,10 +5,13 @@ EVM version (hard fork) setting (a16z/halmos#128).
 
 The version determines which opcodes are available: executing an opcode introduced
 by a later fork halts the current frame with an invalid-opcode error, as on a node
-running that fork. It also selects the semantics of SELFDESTRUCT (EIP-6780, Cancun).
+running that fork. It also selects the semantics of SELFDESTRUCT (EIP-6780, Cancun;
+EIP-8246, Amsterdam) and the ETH transfer logs (EIP-7708, Amsterdam).
 
 When no version is given, the `evmVersion` the test contract was compiled for is
-used (from the compiler metadata), falling back to the latest supported fork.
+used (from the compiler metadata), falling back to the default fork, which is the
+latest fork live on mainnet. Amsterdam (the execution layer of the Glamsterdam
+upgrade) is supported but has to be selected: see docs/glamsterdam.md.
 """
 
 from dolmos.contract import (
@@ -19,6 +22,8 @@ from dolmos.contract import (
     OP_CLZ,
     OP_CREATE2,
     OP_DELEGATECALL,
+    OP_DUPN,
+    OP_EXCHANGE,
     OP_EXTCODEHASH,
     OP_MCOPY,
     OP_PUSH0,
@@ -29,7 +34,9 @@ from dolmos.contract import (
     OP_SELFBALANCE,
     OP_SHL,
     OP_SHR,
+    OP_SLOTNUM,
     OP_STATICCALL,
+    OP_SWAPN,
     OP_TLOAD,
     OP_TSTORE,
 )
@@ -50,13 +57,19 @@ EVM_VERSIONS = (
     "cancun",
     "prague",
     "osaka",
+    "amsterdam",
 )
 
 LATEST_EVM_VERSION = EVM_VERSIONS[-1]
 
+# fork used when neither --evm-version nor the compiler metadata gives one: the latest
+# fork live on mainnet. Amsterdam is not: its EIP list (EIP-7773) is not final.
+DEFAULT_EVM_VERSION = "osaka"
+
 # alternative names accepted on input
 EVM_VERSION_ALIASES = {
     "merge": "paris",
+    "glamsterdam": "amsterdam",  # name of the combined (execution + consensus) upgrade
     "frontier": "homestead",  # frontier-only semantics are not modeled
 }
 
@@ -82,6 +95,10 @@ OPCODE_INTRODUCED_IN = {
     OP_BLOBHASH: "cancun",
     OP_BLOBBASEFEE: "cancun",
     OP_CLZ: "osaka",
+    OP_SLOTNUM: "amsterdam",  # EIP-7843
+    OP_DUPN: "amsterdam",  # EIP-8024
+    OP_SWAPN: "amsterdam",  # EIP-8024
+    OP_EXCHANGE: "amsterdam",  # EIP-8024
 }
 
 

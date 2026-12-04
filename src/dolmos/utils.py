@@ -725,6 +725,7 @@ class EVM:
     BASEFEE = 0x48
     BLOBHASH = 0x49
     BLOBBASEFEE = 0x4A
+    SLOTNUM = 0x4B
     POP = 0x50
     MLOAD = 0x51
     MSTORE = 0x52
@@ -812,6 +813,9 @@ class EVM:
     LOG4 = 0xA4
     CREATE = 0xF0
     CALL = 0xF1
+    DUPN = 0xE6
+    SWAPN = 0xE7
+    EXCHANGE = 0xE8
     CALLCODE = 0xF2
     RETURN = 0xF3
     DELEGATECALL = 0xF4
@@ -878,6 +882,7 @@ str_opcode: dict[int, str] = {
     EVM.BASEFEE: "BASEFEE",
     EVM.BLOBHASH: "BLOBHASH",
     EVM.BLOBBASEFEE: "BLOBBASEFEE",
+    EVM.SLOTNUM: "SLOTNUM",
     EVM.POP: "POP",
     EVM.MCOPY: "MCOPY",
     EVM.MLOAD: "MLOAD",
@@ -966,6 +971,9 @@ str_opcode: dict[int, str] = {
     EVM.LOG4: "LOG4",
     EVM.CREATE: "CREATE",
     EVM.CALL: "CALL",
+    EVM.DUPN: "DUPN",
+    EVM.SWAPN: "SWAPN",
+    EVM.EXCHANGE: "EXCHANGE",
     EVM.CALLCODE: "CALLCODE",
     EVM.RETURN: "RETURN",
     EVM.DELEGATECALL: "DELEGATECALL",
