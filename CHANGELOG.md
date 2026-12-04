@@ -7,6 +7,8 @@ All notable changes to dolmos are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.5.0] - 2026-12-04
+
 ### Added
 
 - `--evm-version amsterdam` (alias `glamsterdam`): the execution layer of the
@@ -35,6 +37,12 @@ All notable changes to dolmos are documented here. The format follows
 - before Amsterdam, the opcodes `0x4b`, `0xe6`, `0xe7` and `0xe8` halt the frame with
   an invalid-opcode error, as on a node, instead of stopping the path with
   `Unsupported opcode`
+
+### Fixed
+
+- `forge build` is run with `--no-lint` when forge supports it: recent forge versions
+  lint the project after the build, and fail the build when the linter does even though
+  the compilation succeeded, which stopped dolmos with `Build failed`
 
 ## [0.4.0] - 2026-11-26
 
@@ -297,7 +305,8 @@ First release of dolmos.
   `forge build`, since it rewrites `new C()` into unsupported `vm.deployCode`
   calls
 
-[Unreleased]: https://github.com/Dowsers/dolmos/compare/v0.4.0...HEAD
+[Unreleased]: https://github.com/Dowsers/dolmos/compare/v0.5.0...HEAD
+[0.5.0]: https://github.com/Dowsers/dolmos/compare/v0.4.0...v0.5.0
 [0.4.0]: https://github.com/Dowsers/dolmos/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Dowsers/dolmos/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/Dowsers/dolmos/compare/v0.1.0...v0.2.0

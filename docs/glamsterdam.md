@@ -68,7 +68,7 @@ to itself, plus what it received afterwards.
 - **Block-level access lists, ePBS and the consensus changes** are not visible to
   contracts.
 
-## Gas: not modeled in this patch
+## Gas
 
 Most of the risk of Glamsterdam for deployed contracts comes from its gas changes:
 state creation and state access are repriced
@@ -76,13 +76,21 @@ state creation and state access are repriced
 [EIP-8038](https://eips.ethereum.org/EIPS/eip-8038)), and so are the intrinsic gas
 and the access lists (EIP-2780, EIP-7976, EIP-7981, EIP-7778).
 
-dolmos does not measure gas, under any version. `gasleft()` is a fresh symbolic
-value at each read, the gas argument of a call is ignored, and no call fails for
-lack of gas. So `--evm-version amsterdam` does **not** tell whether a contract that
-relies on a gas amount still works after the fork: a `transfer` that depends on
-the 2300 stipend, a `call{gas: N}`, a guard on `gasleft()`, a presigned transaction
-with a fixed gas limit.
+By default dolmos does not measure gas, under any version. `gasleft()` is a fresh
+symbolic value at each read, the gas argument of a call is ignored, and no call fails
+for lack of gas. So `--evm-version amsterdam` alone does **not** tell whether a
+contract that relies on a gas amount still works after the fork: a `transfer` that
+depends on the 2300 stipend, a `call{gas: N}`, a guard on `gasleft()`.
 
 What the symbolic `gasleft()` does give: a property proved by dolmos holds whatever
 the gas readings are, including the non-monotonic ones that the state-gas reservoir
 of EIP-8037 makes possible.
+
+To check a contract against the new costs, measure gas:
+
+```sh
+dolmos --evm-version amsterdam --gas-model metered
+```
+
+The schedule of Amsterdam then applies, with the state gas of EIP-8037 and its
+reservoir: see [gas.md](gas.md).
