@@ -502,3 +502,38 @@ def test_detect_proxies_command_line(config, parser):
         from_file.with_overrides(ConfigSource.command_line, **vars(args)).detect_proxies
         is True
     )
+
+
+@pytest.mark.parametrize(
+    "help_text, expected",
+    [
+        ("      --no-lint\n          Skip linting\n", True),
+        ("      --no-lint, --skip-lint\n", True),
+        ("      --no-linting-at-all\n", False),
+        ("      --force\n", False),
+    ],
+)
+def test_forge_build_supports(monkeypatch, help_text, expected):
+    import subprocess
+    from types import SimpleNamespace
+
+    from dolmos.__main__ import forge_build_supports
+
+    def fake_run(cmd, **kwargs):
+        assert cmd == ["forge", "build", "--help"]
+        return SimpleNamespace(stdout=help_text)
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert forge_build_supports("--no-lint") is expected
+
+
+def test_forge_build_supports_without_forge(monkeypatch):
+    import subprocess
+
+    from dolmos.__main__ import forge_build_supports
+
+    def fake_run(cmd, **kwargs):
+        raise FileNotFoundError("forge")
+
+    monkeypatch.setattr(subprocess, "run", fake_run)
+    assert forge_build_supports("--no-lint") is False

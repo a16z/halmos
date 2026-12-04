@@ -2201,6 +2201,19 @@ class MainResult:
     test_results: dict[str, list[TestResult]] = None
 
 
+def forge_build_supports(flag: str) -> bool:
+    """Whether the installed forge knows this `forge build` flag (older versions do not)."""
+    try:
+        result = subprocess.run(
+            ["forge", "build", "--help"], capture_output=True, text=True, timeout=30
+        )
+    except (OSError, subprocess.SubprocessError):
+        return False
+    return (
+        re.search(rf"(?<![\w-]){re.escape(flag)}(?![\w-])", result.stdout) is not None
+    )
+
+
 def _main(_args=None) -> MainResult:
     timer = NamedTimer("total")
     timer.create_subtimer("build")
@@ -2268,6 +2281,11 @@ def _main(_args=None) -> MainResult:
     # force fresh build when coverage reporting enabled to generate correct source file ids
     if args.coverage_output:
         build_cmd.append("--force")
+
+    # recent forge versions lint the project after the build, and fail the build when the
+    # linter does, even though the compilation succeeded. dolmos only needs the artifacts.
+    if forge_build_supports("--no-lint"):
+        build_cmd.append("--no-lint")
 
     # run forge without capturing stdout/stderr
     debug(f"Running {' '.join(build_cmd)}")
