@@ -406,6 +406,26 @@ class Config:
         metavar="VERSION",
     )
 
+    gas_model: str = arg(
+        help="how gas is modeled. symbolic: gas is not measured, gasleft() is a fresh symbolic value at each read and no call runs out of gas. "
+        "metered: instructions are charged according to the gas schedule of the EVM version, and a frame that cannot pay halts",
+        global_default="symbolic",
+        choices=["symbolic", "metered"],
+    )
+
+    tx_gas_limit: int = arg(
+        help="gas given to each transaction with --gas-model metered (the default is foundry's gas_limit). "
+        "From amsterdam, the gas above 2**24 goes to the state gas reservoir",
+        global_default=2**30,
+        metavar="GAS",
+    )
+
+    gas_params: str = arg(
+        help="override parameters of the gas schedule with --gas-model metered, e.g. cost_per_state_byte=1174,cold_account_access=3000",
+        global_default="",
+        metavar="NAME=VALUE,...",
+    )
+
     ffi: bool = arg(
         help="allow the usage of FFI to call external functions",
         global_default=False,

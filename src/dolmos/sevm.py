@@ -168,6 +168,7 @@ from dolmos.expectations import (
     find_reverter,
     revert_reason_matches,
 )
+from dolmos.gas import GasMeter, GasModel
 from dolmos.logs import (
     INTERNAL_ERROR,
     debug,
@@ -626,6 +627,8 @@ class CallContext:
     # return data seen by the caller, if different from output.data
     # (a call that reverted as expected is reported as successful)
     returndata_override: ByteVec | None = None
+    # gas of this frame, with --gas-model metered
+    gas: GasMeter | None = None
 
     def __deepcopy__(self, memo) -> "CallContext":
         """
@@ -645,6 +648,7 @@ class CallContext:
             prank=deepcopy(self.prank, memo),
             expectations=deepcopy(self.expectations, memo),
             returndata_override=self.returndata_override,
+            gas=self.gas.copy() if self.gas is not None else None,
         )
 
     def replace_last_subcall(self) -> "CallContext":
@@ -2532,6 +2536,10 @@ class SEVM:
         self.eip7708 = amsterdam
         self.eip8246 = amsterdam
 
+        # gas: not measured by default (gasleft() is a fresh symbolic value)
+        metered = self.options.gas_model == "metered"
+        self.gas: GasModel | None = GasModel(self) if metered else None
+
     def div_xy_y(self, w1: Word, w2: Word) -> Word:
         # return the number of bits required to represent the given value. default = 256
         def bitsize(w: Word) -> int:
@@ -2859,6 +2867,8 @@ class SEVM:
                 )
             )
             fail_ex.st.push(ZERO)
+            if self.gas is not None:
+                self.gas.cancel_pending(fail_ex)
             if expected is not None:
                 fail_ex = self.resolve_expectations(
                     fail_ex, stack, expected, True, ret_loc, ret_size
@@ -3009,6 +3019,9 @@ class SEVM:
             if op == OP_CALL and (log := self.transfer_log(pranked_caller, to, fund)):
                 sub_context.trace.append(log)
 
+            gas = self.gas
+            pending_gas = gas.enter(ex, sub_context) if gas is not None else None
+
             def callback(new_ex: Exec, stack):
                 # continue execution in the context of the parent
                 # pessimistic copy because the subcall results may diverge
@@ -3033,6 +3046,10 @@ class SEVM:
                 new_ex.st = deepcopy(ex.st)
                 new_ex.jumpis = deepcopy(ex.jumpis)
                 new_ex.loop_snapshots = dict(ex.loop_snapshots)
+
+                # the gas that the callee has not used comes back
+                if gas is not None:
+                    gas.leave(new_ex.context.gas, subcall, pending_gas)
 
                 returndata = subcall.output.data
                 copy_returndata_to_memory(returndata, ret_loc, ret_size, new_ex)
@@ -3218,6 +3235,11 @@ class SEVM:
                 exit_code = ONE
                 ret = ByteVec()
 
+            if self.gas is not None:
+                exit_code, ret = self.gas.settle_unknown_call(
+                    ex, to, arg, exit_code, ret
+                )
+
             # ETH transfer log of the call (EIP-7708). Not recorded when the success of
             # the call is symbolic, which only happens for a precompile.
             transfer_log = None
@@ -3378,6 +3400,9 @@ class SEVM:
             subcall.output.error = AddressCollision()
             ex.context.trace.append(subcall)
 
+            if self.gas is not None:
+                self.gas.consume_pending(ex)
+
             if expected is not None:
                 ex = self.resolve_expectations(ex, stack, expected, True)
                 if ex is None:
@@ -3416,6 +3441,9 @@ class SEVM:
         if log := self.transfer_log(pranked_caller, new_addr, value):
             sub_context.trace.append(log)
 
+        gas = self.gas
+        pending_gas = gas.enter(ex, sub_context) if gas is not None else None
+
         def callback(new_ex: Exec, stack):
             subcall = new_ex.context
 
@@ -3439,7 +3467,15 @@ class SEVM:
                 yield new_ex
                 return
 
-            elif subcall.output.error is None:
+            if gas is not None:
+                # storing the code is paid by the frame of the creation
+                if subcall.output.error is None and not gas.charge_code_deposit(
+                    new_ex, subcall
+                ):
+                    subcall.output.error = OutOfGasError("gas: code deposit")
+                gas.leave(new_ex.context.gas, subcall, pending_gas)
+
+            if subcall.output.error is None:
                 deployed_bytecode = subcall.output.data
 
                 # accounts self-destructed in the subcall are deleted at the end of the transaction
@@ -4042,6 +4078,8 @@ class SEVM:
     def run(self, ex0: Exec) -> Iterator[Exec]:
         # each call to run() executes a new transaction
         ex0.created_in_tx = set()
+        if self.gas is not None:
+            self.gas.begin_transaction(ex0)
 
         next_ex: Exec | None = ex0
         stack: Worklist = Worklist()
@@ -4077,6 +4115,7 @@ class SEVM:
         # cache config options out of the hot loop
         no_status = self.options.no_status
         unavailable = self.unavailable_opcodes
+        gas = self.gas
         max_depth = self.options.depth
         print_steps = self.options.print_steps
         print_mem = self.options.print_mem
@@ -4184,6 +4223,10 @@ class SEVM:
                     ex.halt(data=ByteVec(), error=InvalidOpcode(opcode))
                     yield from finalize(ex)
                     continue
+
+                # --gas-model metered: halts the frame if it cannot pay
+                if gas is not None:
+                    gas.charge_instruction(ex, insn, stack)
 
                 # Reordered based on frequency data
                 if OP_PUSH1 <= opcode <= OP_PUSH31:
@@ -4440,7 +4483,12 @@ class SEVM:
                         state.set_mslice(loc, codeslice)
 
                 elif opcode == OP_GAS:
-                    state.push_any(f_gas(con(ex.new_gas_id())))
+                    if gas is not None:
+                        # gas left once GAS is paid; the state gas reservoir is not
+                        # part of it (EIP-8037)
+                        state.push_any(ex.context.gas.left.z3())
+                    else:
+                        state.push_any(f_gas(con(ex.new_gas_id())))
 
                 elif OP_LOG0 <= opcode <= OP_LOG4:
                     if ex.message().is_static:
@@ -4460,6 +4508,8 @@ class SEVM:
                         self.check_static_callvalue(ex, stack)
                     to = uint160(state.peek(2))
                     to_alias = self.resolve_address_alias(ex, to, stack)
+                    if gas is not None:
+                        gas.charge_call(ex, opcode, to_alias, stack)
                     self.call(ex, opcode, to_alias, stack)
                     continue
 

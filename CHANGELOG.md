@@ -18,6 +18,18 @@ All notable changes to dolmos are documented here. The format follows
   - ETH transfer logs (EIP-7708) for `CALL`, `CREATE`, `CREATE2` and `SELFDESTRUCT`
   - `SELFDESTRUCT` no longer burns the balance of a deleted account (EIP-8246)
 
+- `--gas-model metered`: gas is measured. Instructions are charged according to the
+  gas schedule of the EVM version, calls give at most 63/64 of the gas left plus the
+  stipend, a frame that cannot pay halts with an out-of-gas error, and `gasleft()`
+  returns the gas left. Amounts that depend on symbolic values are symbolic, and the
+  path splits when the frame may or may not have enough gas. The default,
+  `--gas-model symbolic`, is the previous behavior. See [docs/gas.md](docs/gas.md)
+  - schedules for Berlin to Osaka, and for Amsterdam: the state access repricing of
+    EIP-8038 and the state gas of EIP-8037, with its reservoir
+  - `--tx-gas-limit GAS`, the gas of each transaction (default `2**30`)
+  - `--gas-params NAME=VALUE,...`, to override the costs of the schedule: those of
+    EIP-8037 and EIP-8038 are not final
+
 ### Changed
 
 - before Amsterdam, the opcodes `0x4b`, `0xe6`, `0xe7` and `0xe8` halt the frame with
